@@ -49,7 +49,7 @@ Yes, a few. Your patch has landed on `template` (0cc4bf2), so I compared the wik
 
 ## A process question rather than a code gap
 
-8. **Specs that are committed but not yet implemented.** Farley wrote that his team used a custom annotation to mark acceptance tests as work in progress, “so that we can track test that are present but not being run”. LMAX’s analysts mark them `@Ignored` until a developer picks them up. In your flow, a committed failing spec turns `check-done` red until the app-agent finishes it. That’s fine with one spec in flight, but not with several queued, or with parallel worktrees on `practice`. A `[Fact, Pending]` attribute could make `check-done` report those specs without failing on them. Is that a case you expect to hit?
+8. **Specs that are committed but not yet implemented.** Farley wrote that his team used a custom annotation to mark acceptance tests as work in progress, “so that we can track test that are present but not being run”. LMAX’s analysts mark them `@Ignored` until a developer picks them up. In your flow, a committed failing spec turns `check-done` red until the app-agent finishes it. That’s fine with one spec in flight, but not with several queued, or with parallel worktrees on `project`. A `[Fact, Pending]` attribute could make `check-done` report those specs without failing on them. Is that a case you expect to hit?
 
 Neither project has anything you’re missing on channels. Farley’s sample just takes the first channel listed. On some points you’ve gone further. Typed methods are safer to refactor than LMAX’s string parameters, which their wiki admits are hard to rename. `AttemptTo…` plus `ConfirmErrorIsShown` reads better than an `"expect:"` flag. `ArrangementFailedException` and `[Channels]` reporting a skip rather than dropping the spec have no equivalent in either project.
 
@@ -114,7 +114,7 @@ The DSL translates in the other direction: `ConfirmErrorIsShown` removes this sp
 
 **7. Controlling the system's boundaries.** Redefined to include the `TODO.md` question about stubs for external systems. Farley's principle is that a spec controls everything at the system's boundaries, so its outcome depends only on what it says. The clock is one such boundary, and any external system the app calls is another. The harness can reach the system only through its UI and API, and has no way to control what the system depends on. Nothing breaks yet, because the app has no such dependencies. This needs designing before the first due date or external call.
 
-**8. Specs written before they are implemented.** A process gap only. With one spec in flight, the current flow works. It matters if several specs are queued at once, or parallel worktrees run on `practice`. The question above still stands: is that a case you expect to hit?
+**8. Specs written before they are implemented.** A process gap only. With one spec in flight, the current flow works. It matters if several specs are queued at once, or parallel worktrees run on `project`. The question above still stands: is that a case you expect to hit?
 
 ## Revisiting point 4: waiting (12 November 2026)
 
@@ -157,7 +157,7 @@ The analyzer references `Microsoft.CodeAnalysis.CSharp` 4.14.0. An analyzer can'
 
 **Domain words.** The rule that the DSL rejects a domain-language value it doesn't recognise now has one way to follow it: `Vocabulary<T>` in `acceptance.Dsl/Core`. It follows from the principle that the DSL translates between the spec's language and the system. Translating and checking are one step, so a word can't be translated without being checked, and every DSL method gives the same kind of message. An unknown word throws `InvalidSpecException`, which joins `ArrangementFailedException` and an assertion failure as the third way a spec can fail. Each one points somewhere different: the spec, the arrangement or the system.
 
-**The example.** A todo's priority, on `practice` and in walkthrough step 9. It also shows a new parameter that breaks no existing spec, and translation through every layer: the spec's words, an `internal` enum in the drivers, then each channel's own format. One decision is worth recording. The UI driver touches the priority select only for a priority other than normal, as a user who doesn't care would. The contract says the select starts at normal, and that's what lets the existing UI specs keep passing before the select exists.
+**The example.** A todo's priority, on `project` and in walkthrough step 9. It also shows a new parameter that breaks no existing spec, and translation through every layer: the spec's words, an `internal` enum in the drivers, then each channel's own format. One decision is worth recording. The UI driver touches the priority select only for a priority other than normal, as a user who doesn't care would. The contract says the select starts at normal, and that's what lets the existing UI specs keep passing before the select exists.
 
 **The DSL's own tests.** A passing acceptance suite runs the DSL's happy paths on every run, but never its failure paths: an arrangement that fails, a channel that lacks a capability, or a word the DSL doesn't know. A mistake in that code would only show on the day its message was needed. `acceptance.Dsl.UnitTests` now tests `Alias`, `DslBase` and `Vocabulary` directly. The spec-agent owns the tests, because it owns the code they test; the harness-agent owns the project file. The drivers and wiring have no unit tests, because they only mean something against a running system.
 
@@ -172,7 +172,7 @@ The underlying principle: a DSL method describes what a user does, and a default
 
 ## Confirming that something is absent (16 November 2026)
 
-Point 1 now has its harness side and an example: deleting a todo, on `practice` and in walkthrough step 10. The full reasoning is in `WAITING.md`; in short:
+Point 1 now has its harness side and an example: deleting a todo, on `project` and in walkthrough step 10. The full reasoning is in `WAITING.md`; in short:
 
 - **Waiting for absence is its own query.** Negating a wait for presence either waits out the timeout or fails while the view is a moment behind. `ITodoDriver.IsGone` waits for the absence itself, and the DSL's `ConfirmNotShown` uses it.
 - **Absence needs a view you can trust.** Waiting and trust are separate questions. An empty or out-of-date view looks exactly like "gone", so an absence check can pass against a broken system, and waiting doesn't help. The UI's list carries a loaded marker that `IsGone` waits for first. Through the API, a synchronous read returns the complete, current list.
@@ -194,4 +194,4 @@ Point 8 was filed as a process question, but it's a real gap. A spec can be agre
 
 **Only the human starts a spec**, by removing `[Pending]` and committing. The app agent can't edit specs, so it can't remove the marker. The rule is in `CLAUDE.md`, and the spec agent restores the marker if it removes it to recheck a spec. `check-ready-to-implement.ps1` refuses a pending target, and `check-done.ps1` lists pending specs by name after its summary. Both find the marker by reading the spec's attributes, not by running anything.
 
-**The examples.** On `practice`, the five specs the app doesn't implement yet are marked pending: priority (two), completing, and deleting (two). They form a real queue, started one feature at a time. In the walkthrough, step 11 queues reopening a completed todo. "Prove the point" is now step 12.
+**The examples.** On `project`, the five specs the app doesn't implement yet are marked pending: priority (two), completing, and deleting (two). They form a real queue, started one feature at a time. In the walkthrough, step 11 queues reopening a completed todo. "Prove the point" is now step 12.
