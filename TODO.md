@@ -74,7 +74,7 @@
 
 * ✅ Clean-up channel setup implementation
 
-* ✅ A spec on `practice` that uses the setup channel
+* ✅ A spec on `project` that uses the setup channel
 
 * ✅ Teaching material on the "pinned channel" for the group.
 
