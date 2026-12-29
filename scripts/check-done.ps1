@@ -24,10 +24,18 @@ $pendingSpecs = @($specFiles | ForEach-Object {
         ForEach-Object { $_.Groups['name'].Value }
 })
 
+function Install-WebPackagesIfStale {
+    $installed = "node_modules/.package-lock.json"
+    if ((Test-Path $installed) -and
+        (Get-Item $installed).LastWriteTime -ge (Get-Item package-lock.json).LastWriteTime) { return }
+    Write-Host "Web packages are missing or out of date. Installing them..."
+    npm ci
+}
+
 Invoke-Check "Protected files"  { pwsh -NoProfile -File .claude/hooks/check-protected-files.ps1 }
 Invoke-CheckIf "API unit tests" (Test-Path api.UnitTests) "no project yet" { dotnet test api.UnitTests }
 Invoke-Check "DSL unit tests"   { dotnet test acceptance.Dsl.UnitTests }
-Invoke-Check "Web unit tests"   { Push-Location web; npx ng test --watch=false; Pop-Location }
+Invoke-Check "Web unit tests"   { Push-Location web; Install-WebPackagesIfStale; npx ng test --watch=false; Pop-Location }
 Invoke-CheckIf "API integration tests" (Test-Path api.IntegrationTests) "no project yet" { dotnet test api.IntegrationTests }
 Invoke-CheckIf "Acceptance tests" $hasSpecs "no specs yet" { pwsh -NoProfile -File scripts/run-acceptance-tests.ps1 }
 

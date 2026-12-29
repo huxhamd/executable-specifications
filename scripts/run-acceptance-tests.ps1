@@ -29,6 +29,14 @@ if (-not $hasSpecs) {
     exit 0
 }
 
+if ('ui' -in $channels) {
+    dotnet build acceptance.Specs -v q
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $installer = Get-ChildItem acceptance.Specs/bin/Debug -Recurse -Filter playwright.ps1 | Select-Object -First 1
+    pwsh -NoProfile -File $installer.FullName install chromium
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     [Console]::Error.WriteLine("Docker isn't installed, or isn't on the PATH.")
     exit 1
