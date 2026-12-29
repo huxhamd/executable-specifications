@@ -4,8 +4,12 @@ or the harness.
 - Implement specs with the `implement-spec` skill. A task is done when
   `pwsh -File scripts/check-done.ps1` passes.
 - The committed spec and the driver contracts are the whole requirement.
-  If they are ambiguous or leave a decision open, stop and ask. Don't fill
-  gaps with guesses.
+  Each contract is the class at the top of a driver file, such as
+  `ApiTodoContract`, with its doc comments, plus `ApiContract` in
+  `acceptance.Drivers/Core` for every API route. If they are ambiguous or leave
+  a decision open, stop and ask. Don't fill gaps with guesses.
+- Meet the contract on the wire. Never reference the acceptance projects
+  from the app.
 - Test-drive all logic: write each unit test before its code, and cover
   every branch, boundary, invalid input and error path. Every test must
   assert something meaningful.

@@ -4,84 +4,61 @@ using acceptance.Core.Drivers;
 
 namespace acceptance.Todos.Drivers;
 
-// UI contract (data-testid attributes):
-//   new-todo-title           text input for a new todo's title
-//   new-todo-priority        select for a new todo's priority, with options
-//                            low, normal and high
-//   add-todo                 submit button; stays enabled, rejections show an error
-//   title-too-long-warning   visible while the title being typed is too long,
-//                            before the todo is submitted
-//   todo-list                the list of todos, with data-loaded="true" once the
-//                            todos have been fetched
-//   todo-item                one per todo, with data-completed="true" or "false"
-//                            and data-priority="low", "normal" or "high"
-//   todo-title               the title text inside a todo-item
-//   complete-todo            control inside a todo-item that marks it complete
-//   delete-todo              control inside a todo-item that deletes it
-//   error-message            visible when the last action was rejected
-
-internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
+/// <summary>
+/// The <c>data-testid</c> attributes and data attributes the UI must expose
+/// for todos. Nothing here depends on CSS classes or layout.
+/// </summary>
+internal static class UiTodoContract
 {
-    public async Task<DriverResult> Add(string title)
-    {
-        await page.GotoAsync("/");
-        await page.GetByTestId("new-todo-title").FillAsync(title);
-        await page.GetByTestId("add-todo").ClickAsync();
-        return await Outcome(LocateTodo(title));
-    }
+    /// <summary>The page that shows the todos and adds new ones.</summary>
+    public const string Page = "/";
 
-    public async Task<DriverResult> Add(string title, Priority priority)
-    {
-        await page.GotoAsync("/");
-        await page.GetByTestId("new-todo-title").FillAsync(title);
-        await page.GetByTestId("new-todo-priority").SelectOptionAsync(ToUi(priority));
-        await page.GetByTestId("add-todo").ClickAsync();
-        return await Outcome(LocateTodo(title));
-    }
+    /// <summary>Text input for a new todo's title.</summary>
+    /// <remarks><para>Must react to each input event, not only to submitting.</para></remarks>
+    public const string NewTodoTitle = "new-todo-title";
 
-    public async Task<DriverResult> Complete(string title)
-    {
-        await page.GotoAsync("/");
-        await LocateTodo(title).GetByTestId("complete-todo").ClickAsync();
-        return await Outcome(LocateCompletedTodo(title));
-    }
+    /// <summary>Select for a new todo's priority, with an option for each priority's <see cref="Value"/>.</summary>
+    public const string NewTodoPriority = "new-todo-priority";
 
-    public async Task<DriverResult> Delete(string title)
-    {
-        await page.GotoAsync("/");
-        var todo = LocateTodo(title);
-        await todo.GetByTestId("delete-todo").ClickAsync();
-        return await OutcomeOfRemoving(todo);
-    }
+    /// <summary>Button that submits the new todo.</summary>
+    /// <remarks>
+    /// <para>Must show the new todo without a reload.</para>
+    /// <para>Must stay enabled: a rejected todo shows <see cref="ErrorMessage"/> instead.</para>
+    /// </remarks>
+    public const string AddTodo = "add-todo";
 
-    public async Task<bool> IsShown(string title)
-    {
-        await page.GotoAsync("/");
-        return await Eventually(LocateTodo(title));
-    }
+    /// <summary>Shown while the title being typed is too long, before the todo is submitted.</summary>
+    public const string TitleTooLongWarning = "title-too-long-warning";
 
-    public async Task<bool> IsComplete(string title)
-    {
-        await page.GotoAsync("/");
-        return await Eventually(LocateCompletedTodo(title));
-    }
+    /// <summary>The list of todos.</summary>
+    public const string TodoList = "todo-list";
 
-    public async Task<bool> HasPriority(string title, Priority priority)
-    {
-        await page.GotoAsync("/");
-        return await Eventually(
-            LocateTodo(title).And(page.Locator($"[data-priority='{ToUi(priority)}']")));
-    }
+    /// <summary>On the <see cref="TodoList"/> once the todos have been fetched.</summary>
+    /// <remarks><para>Must not be set until the fetched todos are shown, so a todo that isn't shown is really gone.</para></remarks>
+    public const string Loaded = "[data-loaded='true']";
 
-    public async Task<bool> IsGone(string title)
-    {
-        await page.GotoAsync("/");
-        await page.GetByTestId("todo-list").And(page.Locator("[data-loaded='true']"))
-            .WaitForAsync(new() { State = WaitForSelectorState.Attached });
-        return await Eventually(LocateTodo(title), WaitForSelectorState.Hidden);
-    }
+    /// <summary>One per todo.</summary>
+    public const string TodoItem = "todo-item";
 
-    private static string ToUi(Priority priority) => priority switch
+    /// <summary>Inside a <see cref="TodoItem"/>, holding exactly the todo's title.</summary>
+    public const string TodoTitle = "todo-title";
+
+    /// <summary>Control inside a <see cref="TodoItem"/> that marks it complete.</summary>
+    /// <remarks><para>Must show the todo as complete without a reload.</para></remarks>
+    public const string CompleteTodo = "complete-todo";
+
+    /// <summary>Control inside a <see cref="TodoItem"/> that deletes it.</summary>
+    /// <remarks><para>Must remove the todo without a reload.</para></remarks>
+    public const string DeleteTodo = "delete-todo";
+
+    /// <summary>On a <see cref="TodoItem"/> once the todo is complete.</summary>
+    public const string Completed = "[data-completed='true']";
+
+    /// <summary>On a <see cref="TodoItem"/>: its priority, as <c>data-priority</c>.</summary>
+    public static string HasPriority(Priority priority) => $"[data-priority='{Value(priority)}']";
+
+    /// <summary>How the UI spells each priority.</summary>
+    public static string Value(Priority priority) => priority switch
     {
         Priority.Low => "low",
         Priority.Normal => "normal",
@@ -89,15 +66,80 @@ internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
         _ => throw new ArgumentOutOfRangeException(nameof(priority)),
     };
 
+    /// <summary>Shown when the last action was rejected, holding the reason.</summary>
+    public const string ErrorMessage = "error-message";
+}
+
+internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
+{
+    public async Task<DriverResult> Add(string title)
+    {
+        await page.GotoAsync(UiTodoContract.Page);
+        await page.GetByTestId(UiTodoContract.NewTodoTitle).FillAsync(title);
+        await page.GetByTestId(UiTodoContract.AddTodo).ClickAsync();
+        return await Outcome(LocateTodo(title));
+    }
+
+    public async Task<DriverResult> Add(string title, Priority priority)
+    {
+        await page.GotoAsync(UiTodoContract.Page);
+        await page.GetByTestId(UiTodoContract.NewTodoTitle).FillAsync(title);
+        await page.GetByTestId(UiTodoContract.NewTodoPriority).SelectOptionAsync(UiTodoContract.Value(priority));
+        await page.GetByTestId(UiTodoContract.AddTodo).ClickAsync();
+        return await Outcome(LocateTodo(title));
+    }
+
+    public async Task<DriverResult> Complete(string title)
+    {
+        await page.GotoAsync(UiTodoContract.Page);
+        await LocateTodo(title).GetByTestId(UiTodoContract.CompleteTodo).ClickAsync();
+        return await Outcome(LocateCompletedTodo(title));
+    }
+
+    public async Task<DriverResult> Delete(string title)
+    {
+        await page.GotoAsync(UiTodoContract.Page);
+        var todo = LocateTodo(title);
+        await todo.GetByTestId(UiTodoContract.DeleteTodo).ClickAsync();
+        return await OutcomeOfRemoving(todo);
+    }
+
+    public async Task<bool> IsShown(string title)
+    {
+        await page.GotoAsync(UiTodoContract.Page);
+        return await Eventually(LocateTodo(title));
+    }
+
+    public async Task<bool> IsComplete(string title)
+    {
+        await page.GotoAsync(UiTodoContract.Page);
+        return await Eventually(LocateCompletedTodo(title));
+    }
+
+    public async Task<bool> HasPriority(string title, Priority priority)
+    {
+        await page.GotoAsync(UiTodoContract.Page);
+        return await Eventually(
+            LocateTodo(title).And(page.Locator(UiTodoContract.HasPriority(priority))));
+    }
+
+    public async Task<bool> IsGone(string title)
+    {
+        await page.GotoAsync(UiTodoContract.Page);
+        await page.GetByTestId(UiTodoContract.TodoList).And(page.Locator(UiTodoContract.Loaded))
+            .WaitForAsync(new() { State = WaitForSelectorState.Attached });
+        return await Eventually(LocateTodo(title), WaitForSelectorState.Hidden);
+    }
+
     // FillAsync fires an input event, which is what the title input listens to.
     public async Task TypeTitle(string title)
     {
-        await page.GotoAsync("/");
-        await page.GetByTestId("new-todo-title").FillAsync(title);
+        await page.GotoAsync(UiTodoContract.Page);
+        await page.GetByTestId(UiTodoContract.NewTodoTitle).FillAsync(title);
     }
 
     public Task<bool> IsTitleTooLongWarningShown() =>
-        Eventually(page.GetByTestId("title-too-long-warning"));
+        Eventually(page.GetByTestId(UiTodoContract.TitleTooLongWarning));
 
     // Waits for a yes, so a no takes the full timeout: to check that something
     // is absent, wait for it to be hidden instead of negating this.
@@ -110,10 +152,10 @@ internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
     }
 
     private ILocator LocateTodo(string title) =>
-        page.GetByTestId("todo-item").Filter(new()
+        page.GetByTestId(UiTodoContract.TodoItem).Filter(new()
         {
             Has = page
-                    .GetByTestId("todo-title")
+                    .GetByTestId(UiTodoContract.TodoTitle)
                     .Filter(new()
                     {
                         HasTextRegex = new Regex($"^{Regex.Escape(title)}$")
@@ -121,14 +163,14 @@ internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
         });
 
     private ILocator LocateCompletedTodo(string title) =>
-        LocateTodo(title).And(page.Locator("[data-completed='true']"));
+        LocateTodo(title).And(page.Locator(UiTodoContract.Completed));
 
     private async Task<DriverResult> OutcomeOfRemoving(ILocator todo)
     {
         if (await Eventually(todo, WaitForSelectorState.Hidden))
             return DriverResult.Okay;
 
-        var error = page.GetByTestId("error-message");
+        var error = page.GetByTestId(UiTodoContract.ErrorMessage);
         return await error.IsVisibleAsync()
             ? DriverResult.Fail(await error.InnerTextAsync())
             : DriverResult.Fail("Timed out waiting for the todo to be removed");
@@ -136,7 +178,7 @@ internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
 
     private async Task<DriverResult> Outcome(ILocator success)
     {
-        var error = page.GetByTestId("error-message");
+        var error = page.GetByTestId(UiTodoContract.ErrorMessage);
         var result = await DriverResult.TryCatchAsync<TimeoutException>(
             () => success.Or(error).First.WaitForAsync()
         );

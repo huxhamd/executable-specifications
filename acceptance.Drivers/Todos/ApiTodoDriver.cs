@@ -1,46 +1,72 @@
 using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using acceptance.Core.Drivers;
 
 namespace acceptance.Todos.Drivers;
 
-// API contract:
-//   GET    /api/todos                  -> 200 [{ id, title, completed, priority }]
-//   POST   /api/todos                  -> body { title } or { title, priority }, where
-//                                         priority is "low", "normal" or "high"
-//                                      -> 201, or 400 ValidationProblemDetails when rejected:
-//                                         { errors: { "<field>": ["<message>", ...] } },
-//                                         e.g. errors.title = ["A title is required"]
-//   POST   /api/todos/{id}/complete    -> 2xx
-//   DELETE /api/todos/{id}             -> 2xx
-//
-// A read sees a write as soon as the write's response arrives (read-your-writes),
-// so queries check once.
+/// <summary>
+/// The HTTP interface the API must expose for todos, on top of what
+/// <see cref="ApiContract"/> asks of every route.
+/// </summary>
+/// <remarks>
+/// <para>Must let a read see a write as soon as the write's response arrives
+/// (read-your-writes), so queries check once.</para>
+/// </remarks>
+internal static class ApiTodoContract
+{
+    /// <summary>
+    /// GET: 2xx with an array of <see cref="Todo"/>.
+    /// POST a <see cref="NewTodo"/>: 2xx, or 400 with an <see cref="ApiContract.Rejection"/>.
+    /// </summary>
+    public const string Todos = "/api/todos";
+
+    /// <summary>DELETE: 2xx.</summary>
+    public static string TodoById(int id) => $"/api/todos/{id}";
+
+    /// <summary>POST with no body: 2xx.</summary>
+    public static string Complete(int id) => $"/api/todos/{id}/complete";
+
+    public sealed record NewTodo
+    {
+        public required string Title { get; init; }
+
+        /// <summary>Left out when the user doesn't choose one.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Priority { get; init; }
+    }
+
+    public sealed class Todo(JsonObject json) : ContractObject(json, "a todo")
+    {
+        public int Id => Value<int>("id");
+        public string Title => Value<string>("title");
+        public bool Completed => Value<bool>("completed");
+        public string Priority => Value<string>("priority");
+    }
+
+    /// <summary>How the API spells each priority, in requests and responses.</summary>
+    public static string Wire(Priority priority) => priority switch
+    {
+        Priority.Low => "low",
+        Priority.Normal => "normal",
+        Priority.High => "high",
+        _ => throw new ArgumentOutOfRangeException(nameof(priority)),
+    };
+}
 
 internal class ApiTodoDriver(HttpClient http) : ITodoDriver
 {
-    public async Task<DriverResult> Add(string title) =>
-        await ToResult(await http.PostAsJsonAsync("/api/todos", new { title }));
+    public Task<DriverResult> Add(string title) =>
+        Add(new ApiTodoContract.NewTodo { Title = title });
 
-    public async Task<DriverResult> Add(string title, Priority priority) =>
-        await ToResult(await http.PostAsJsonAsync("/api/todos", new { title, priority = ToWire(priority) }));
+    public Task<DriverResult> Add(string title, Priority priority) =>
+        Add(new ApiTodoContract.NewTodo { Title = title, Priority = ApiTodoContract.Wire(priority) });
 
-    public async Task<DriverResult> Complete(string title)
-    {
-        var todo = await Find(title);
-        if (todo is null)
-            return DriverResult.Fail($"No todo titled '{title}'");
+    public Task<DriverResult> Complete(string title) =>
+        SendAbout(title, todo => http.PostAsync(ApiTodoContract.Complete(todo.Id), null));
 
-        return await ToResult(await http.PostAsync($"/api/todos/{todo.Id}/complete", null));
-    }
-
-    public async Task<DriverResult> Delete(string title)
-    {
-        var todo = await Find(title);
-        if (todo is null)
-            return DriverResult.Fail($"No todo titled '{title}'");
-
-        return await ToResult(await http.DeleteAsync($"/api/todos/{todo.Id}"));
-    }
+    public Task<DriverResult> Delete(string title) =>
+        SendAbout(title, todo => http.DeleteAsync(ApiTodoContract.TodoById(todo.Id)));
 
     public async Task<bool> IsShown(string title) =>
         await Find(title) is not null;
@@ -49,43 +75,34 @@ internal class ApiTodoDriver(HttpClient http) : ITodoDriver
         (await Find(title))?.Completed == true;
 
     public async Task<bool> HasPriority(string title, Priority priority) =>
-        (await Find(title))?.Priority == ToWire(priority);
+        (await Find(title))?.Priority == ApiTodoContract.Wire(priority);
 
     public async Task<bool> IsGone(string title) =>
         await Find(title) is null;
 
-    private static string ToWire(Priority priority) => priority switch
+    private Task<DriverResult> Add(ApiTodoContract.NewTodo todo) =>
+        Send(() => http.PostAsJsonAsync(ApiTodoContract.Todos, todo), canBeRejected: true);
+
+    private static Task<DriverResult> Send(
+        Func<Task<HttpResponseMessage>> request, bool canBeRejected = false) =>
+        DriverResult.TryCatchAsync<ContractViolationException>(
+            async () => await (await request()).Outcome(canBeRejected));
+
+    private Task<DriverResult> SendAbout(
+        string title, Func<ApiTodoContract.Todo, Task<HttpResponseMessage>> request) =>
+        DriverResult.TryCatchAsync<ContractViolationException>(async () =>
+            await Find(title) is { } todo
+                ? await (await request(todo)).Outcome()
+                : DriverResult.Fail($"No todo titled '{title}'"));
+
+    private async Task<ApiTodoContract.Todo?> Find(string title)
     {
-        Priority.Low => "low",
-        Priority.Normal => "normal",
-        Priority.High => "high",
-        _ => throw new ArgumentOutOfRangeException(nameof(priority)),
-    };
+        var response = await http.GetAsync(ApiTodoContract.Todos);
+        if (!response.IsSuccessStatusCode)
+            throw await response.Unexpected();
 
-    private static async Task<DriverResult> ToResult(HttpResponseMessage response) =>
-        response.IsSuccessStatusCode
-            ? DriverResult.Okay
-            : DriverResult.Fail(await BodyOrProblem(response));
-    
-    private static async Task<string> BodyOrProblem(HttpResponseMessage response)
-    {
-        if (response.Content.Headers.ContentType?.MediaType != "application/problem+json")
-        {
-            var body = await response.Content.ReadAsStringAsync();
-            return body.Length > 0 ? body : $"{(int)response.StatusCode} {response.ReasonPhrase}";
-        }
-
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDto>();
-        return problem?.Errors?.Values.SelectMany(messages => messages).FirstOrDefault()
-            ?? problem?.Detail
-            ?? problem?.Title
-            ?? "";
-    }
-
-    private async Task<TodoDto?> Find(string title) =>
-        (await http.GetFromJsonAsync<TodoDto[]>("/api/todos"))!
+        return ContractObject.ParseArray(
+                await response.Content.ReadAsStringAsync(), json => new ApiTodoContract.Todo(json))
             .FirstOrDefault(todo => todo.Title == title);
-
-    private record TodoDto(int Id, string Title, bool Completed, string? Priority);
-    private record ProblemDto(string? Title, string? Detail, Dictionary<string, string[]>? Errors);
+    }
 }

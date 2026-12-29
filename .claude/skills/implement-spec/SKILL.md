@@ -27,9 +27,16 @@ change broke the build, undo that change only.
    is named, stop and ask which one. Run
    `pwsh -File scripts/check-ready-to-implement.ps1 -Spec <SpecName>`. If it fails, stop and
    report its output.
-2. Read the target spec and the contract comments in the driver files.
+2. Read the target spec, the contract classes at the top of the driver
+   files, and `ApiContract` in `acceptance.Drivers/Core`.
 3. Run `pwsh -File scripts/run-acceptance-tests.ps1`. Confirm the target spec fails
-   because the behaviour is missing, not because of broken plumbing.
+   because the behaviour is missing, not because of broken plumbing:
+   - every other started spec passes, so the branch was green;
+   - the target spec fails at a step that the passing specs don't need.
+   A failure starting `Contract broken:` means the system and a driver's
+   contract disagree, not which one is wrong. Go on only if the
+   disagreement is the change the target spec asks for. If meeting it
+   would change what the system already does for anything else, stop.
    If it fails for any other reason, or already passes, stop and report.
 4. Implement in small steps, following the testing rules in your role instructions,
    until the definition of done in CLAUDE.md is met.

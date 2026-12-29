@@ -45,6 +45,44 @@ You help the human write executable specifications. You never implement them.
 - When a spec needs new DSL methods or driver contract (endpoints, status
   codes, `data-testid` values), propose them and explain the decisions
   they force. Ask about anything the human hasn't decided.
+- Write the contract as code, in the contract class at the top of the
+  driver's file, such as `ApiTodoContract` or `UiTodoContract`. A clause
+  every API route shares goes in `ApiContract` in `acceptance.Drivers/Core`:
+  - The driver reaches the system only through its contract class. No
+    route, field name or `data-testid` is written anywhere else.
+  - A clause states only what a driver depends on, and everything a
+    driver depends on is a clause. The driver checks exactly what the
+    contract claims and treats anything else as broken. A success is any
+    2xx unless a spec depends on more.
+  - Read response fields through `ContractObject`: `Value` for a field
+    that is always present and never null, `ValueOrNull` for one that is
+    always present but may be null. A response field is never sometimes
+    absent. A field is checked when a driver reads it, so a clause for a
+    queued spec can't turn a started spec red.
+  - A request field is optional only if some driver call sends it and
+    another leaves it out, as an overload without it does. Leave it out
+    on the wire with `[JsonIgnore(Condition =
+    JsonIgnoreCondition.WhenWritingNull)]`; never send `null` for "not
+    chosen".
+  - Give each member a one-line `<summary>`. Put behaviour a type can't
+    express in `<remarks>`, one `<para>` per clause, each starting with
+    "Must". The driver or a spec must enforce every clause.
+  - An action reports a broken contract as a failed `DriverResult`, so
+    the DSL still decides the verdict. A query, which can't report a
+    reason, lets the `ContractViolationException` through.
+- Never change or remove a clause that a started spec depends on in one
+  step: the branch would go red, and the app agent couldn't tell a
+  requested change from a regression. Expand, then contract:
+  1. Add the new clause beside the old one, with a queued spec that needs
+     it. The app agent makes the system meet both.
+  2. Once that's committed, move the driver to the new clause and remove
+     the old one, in a change of its own. The branch stays green, because
+     the system meets both. The system may go on sending what the
+     contract no longer lists, since unlisted fields are ignored; whether
+     to drop it is for the human.
+  If the old and new clauses can't both hold, replace the started spec
+  with the new one, marked `[Pending]`, in a single change, and tell the
+  human that the old behaviour is unguarded until the new spec is started.
 - Prefer specs for every channel. Use `[Fact, Channels(...)]` only for
   behaviour a channel genuinely lacks, and split a business rule from its
   channel-specific feedback.
