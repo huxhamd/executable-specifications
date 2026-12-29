@@ -1,3 +1,5 @@
+$env:NG_CLI_ANALYTICS = 'false'
+
 $results = [ordered]@{}
 
 function Invoke-Check([string]$name, [scriptblock]$check) {
@@ -35,7 +37,7 @@ function Install-WebPackagesIfStale {
 Invoke-Check "Protected files"  { pwsh -NoProfile -File .claude/hooks/check-protected-files.ps1 }
 Invoke-CheckIf "API unit tests" (Test-Path api.UnitTests) "no project yet" { dotnet test api.UnitTests }
 Invoke-Check "DSL unit tests"   { dotnet test acceptance.Dsl.UnitTests }
-Invoke-Check "Web unit tests"   { Push-Location web; Install-WebPackagesIfStale; npx ng test --watch=false; Pop-Location }
+Invoke-Check "Web unit tests"   { Push-Location web; Install-WebPackagesIfStale; npx --no ng test --watch=false; Pop-Location }
 Invoke-CheckIf "API integration tests" (Test-Path api.IntegrationTests) "no project yet" { dotnet test api.IntegrationTests }
 Invoke-CheckIf "Acceptance tests" $hasSpecs "no specs yet" { pwsh -NoProfile -File scripts/run-acceptance-tests.ps1 }
 

@@ -2026,6 +2026,8 @@ The working agreement every session shares, whatever its role. Claude Code reads
   existing comment wrong, correct it, keeping it no longer than it was.
   Do not embellish existing comments. You may remove comments that aren't needed.
   Contract classes are the exception: their doc comments are part of the contract.
+- Scripts never prompt. Pass the flags and settings that make every tool
+  non-interactive, so a missing answer fails fast instead of waiting.
 ```
 
 **`.claude/roles.json`**
