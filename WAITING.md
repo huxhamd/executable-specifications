@@ -57,7 +57,7 @@ shows a change is part of that "how", so:
 - Specs and the DSL never mention timing: no delays, retries or timeouts.
 - The driver contract already states the rule. `ITodoDriver` says its queries
   wait for a yes before answering no.
-- `UiTodoDriver` meets the rule through Playwright. Its private `Eventually`
+- `UiTodoDriver` meets the rule through Playwright. The shared `Eventually`
   waits on a locator, up to the timeout set on the browser context.
 - `ApiTodoDriver` meets it by checking once, because the API promises
   read-your-writes and its contract says so. If an API feature drops that
@@ -83,9 +83,9 @@ hammers the API. Instead, one helper in shared driver infrastructure,
 `acceptance.Drivers/Core`, does the waiting.
 
 It returns a `bool`, like the driver queries, so the DSL still makes the
-assertion and writes the failure message in domain language. The UI driver
-already has a private method called `Eventually`, so the shared helper needs
-a different name. `Poll.Until` is used here:
+assertion and writes the failure message in domain language. The UI's
+waits already use the name `Eventually`, so the polling helper needs a
+different name. `Poll.Until` is used here:
 
 ``` csharp
 internal static class Poll
@@ -189,8 +189,8 @@ Assert.False(await Todos.IsShown(title));   // wrong
   yes at once, so the spec fails even though deleting works.
 
 The driver contract needs its own query that waits for the absence itself:
-`IsGone`. In the UI it waits for the element to be hidden, through the same
-`Eventually` with a different wait state. Through the API, which promises
+`IsGone`. In the UI it waits for the element to be hidden, through
+`EventuallyGone` beside `Eventually`. Through the API, which promises
 read-your-writes, it checks once.
 
 ## Absence needs a view you can trust

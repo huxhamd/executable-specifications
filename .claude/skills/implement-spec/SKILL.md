@@ -28,7 +28,7 @@ change broke the build, undo that change only.
    `pwsh -File scripts/check-ready-to-implement.ps1 -Spec <SpecName>`. If it fails, stop and
    report its output.
 2. Read the target spec, the contract classes at the top of the driver
-   files, and `ApiContract` in `acceptance.Drivers/Core`.
+   files, and `ApiContract` and `UiContract` in `acceptance.Drivers/Core`.
 3. Run `pwsh -File scripts/run-acceptance-tests.ps1`. Confirm the target spec fails
    because the behaviour is missing, not because of broken plumbing:
    - every other started spec passes, so the branch was green;

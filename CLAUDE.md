@@ -22,9 +22,9 @@
   driver file opens with its contract class, such as `ApiTodoContract`:
   the routes, JSON fields and `data-testid` attributes the system must
   expose, with doc comments for what a type can't say. Clauses every API
-  route shares are in `ApiContract`, in `acceptance.Drivers/Core`. The
-  driver reaches the system only through these, and the app never
-  references them.
+  route or every page shares are in `ApiContract` and `UiContract`, in
+  `acceptance.Drivers/Core`. The driver reaches the system only through
+  these, and the app never references them.
 - Specs describe behaviour in domain language. Every spec must pass on
   every channel unless it is marked `[Fact, Channels(...)]`, or
   `[Pending]`: written but not started, and skipped. Only the human

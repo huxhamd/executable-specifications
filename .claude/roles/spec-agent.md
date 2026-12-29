@@ -47,7 +47,8 @@ You help the human write executable specifications. You never implement them.
   they force. Ask about anything the human hasn't decided.
 - Write the contract as code, in the contract class at the top of the
   driver's file, such as `ApiTodoContract` or `UiTodoContract`. A clause
-  every API route shares goes in `ApiContract` in `acceptance.Drivers/Core`:
+  every API route or every page shares goes in `ApiContract` or
+  `UiContract`, in `acceptance.Drivers/Core`:
   - The driver reaches the system only through its contract class. No
     route, field name or `data-testid` is written anywhere else.
   - A clause states only what a driver depends on, and everything a
