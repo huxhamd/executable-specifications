@@ -25,7 +25,7 @@ $pendingSpecs = @($specFiles | ForEach-Object {
 })
 
 Invoke-Check "Protected files"  { pwsh -NoProfile -File .claude/hooks/check-protected-files.ps1 }
-Invoke-Check "API unit tests"   { dotnet test api.UnitTests }
+Invoke-CheckIf "API unit tests" (Test-Path api.UnitTests) "no project yet" { dotnet test api.UnitTests }
 Invoke-Check "DSL unit tests"   { dotnet test acceptance.Dsl.UnitTests }
 Invoke-Check "Web unit tests"   { Push-Location web; npx ng test --watch=false; Pop-Location }
 Invoke-CheckIf "API integration tests" (Test-Path api.IntegrationTests) "no project yet" { dotnet test api.IntegrationTests }

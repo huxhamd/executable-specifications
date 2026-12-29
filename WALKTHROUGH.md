@@ -23,7 +23,7 @@ You own everything and review everything. The agent works in one of three roles 
 
 A fourth role, the free-agent, exists for cross-cutting work. Step 5 sets all this up.
 
-The drivers are where you make design decisions. They state which endpoints exist and which `data-testid` attributes the UI must expose, so the agent builds to your contract rather than inventing one.
+The drivers are where you make design decisions. Each driver file opens with a contract class that states which endpoints exist, what JSON they take and return, and which `data-testid` attributes the UI must expose, so the agent builds to your contract rather than inventing one. The contract is code the driver runs, not a description beside it, so it can't drift from what the specs check.
 
 ## Step 1: Check your tools
 
@@ -193,12 +193,15 @@ Check it works: `docker compose up -d --build`, then open `http://localhost:4200
 
 This is the one-off setup cost. Type these files in yourself rather than pasting, because the point is to understand each layer. Namespaces are included: the channel types and the two roots specs reach the system through are split into partial parts across folders, and every part of a partial type must share one namespace and one project. A part declared in another namespace still compiles, but it is silently a different type. Namespaces read `acceptance.<Core or Domain>.<Layer>`, so `acceptance.Drivers/Todos/` is `acceptance.Todos.Drivers`. `Wiring/` folders don't add to the namespace: a part there shares the namespace of the type it extends.
 
-The code carries almost no comments, on purpose: `CLAUDE.md` tells the agent not to add them, so the explanations live here instead.
+The code carries almost no comments, on purpose: `CLAUDE.md` tells the agent not to add them, so the explanations live here instead. The contract classes are the exception: their doc comments are part of the contract.
 
 ```
 acceptance.Drivers/             the driver layer: how each channel reaches the system
   Core/                         shared by every domain
     DriverResult.cs             what a driver action did
+    ContractViolationException.cs   the system broke a contract
+    ContractObject.cs           reads JSON fields as the contract states them
+    ApiContract.cs              what every API route must do, and reading its responses
     Wiring/                     one channel per way of reaching the system (harness agent)
       IChannel.cs
       ApiChannel.cs             opens and closes the HttpClient
@@ -206,8 +209,8 @@ acceptance.Drivers/             the driver layer: how each channel reaches the s
   Todos/                        one folder per domain: the domain's contract
     ITodoDriver.cs              what every channel can do with todos
     ITodoEntryDriver.cs         live feedback while entering a todo (UI only)
-    ApiTodoDriver.cs
-    UiTodoDriver.cs             implements both
+    ApiTodoDriver.cs            the API contract, then its driver
+    UiTodoDriver.cs             the UI contract, then its driver, implementing both
     Wiring/                     the domain's parts of the channels
       IChannel.Todos.cs
       ApiChannel.Todos.cs
@@ -248,6 +251,7 @@ acceptance.Dsl.UnitTests/       tests for what the specs never exercise
     AliasTests.cs
     DslBaseTests.cs
     VocabularyTests.cs
+    ContractObjectTests.cs
 ```
 
 Each layer is its own project, and each project has a `Core/` folder for what every domain shares and one folder per domain (`Todos/`, later perhaps `Lists/`). Adding a domain is adding one folder in each project.
@@ -422,6 +426,147 @@ internal record DriverResult(bool IsFailed, string Error = "")
         {
             return Fail(error);
         }
+    }
+}
+```
+
+### acceptance.Drivers/Core/ContractViolationException.cs
+
+The system did something its contract doesn't allow: an unexpected status, a body that isn't the agreed JSON, or a field that's missing, null or of the wrong type. That's a failure of the system, not of the spec or the plumbing, and the message says so.
+
+```csharp
+namespace acceptance.Core.Drivers;
+
+internal class ContractViolationException(string message)
+    : Exception($"Contract broken: {message}");
+```
+
+### acceptance.Drivers/Core/ContractObject.cs
+
+The base for every JSON object a contract describes. Each field is read by its exact wire name and checked when the driver reads it, not when the response arrives. That timing matters: a contract can gain a field for a queued spec while the system doesn't send it yet, and only the specs that read the field fail. Every spec already started keeps passing.
+
+`Value` is for a field that is always present and never null. `ValueOrNull` is for a field that is always present but may be null: in a response, "no value" is `null`, never a missing field, so the agent has one way to get it right. Fields the contract doesn't list are ignored, so the system can send more than the specs need. `Parse` and `ParseArray` turn a body into contract objects, and anything else breaks the contract.
+
+```csharp
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace acceptance.Core.Drivers;
+
+internal abstract class ContractObject(JsonObject json, string description)
+{
+    protected T Value<T>(string field) where T : notnull =>
+        Field(field) is { } node
+            ? Convert<T>(field, node)
+            : throw new ContractViolationException($"{description}'s '{field}' is null");
+
+    protected T ValueOrNull<T>(string field)
+    {
+        if (default(T) is not null)
+            throw new InvalidOperationException(
+                $"ValueOrNull needs a nullable type, such as {typeof(T).Name}?; use Value for '{field}'.");
+
+        return Field(field) is { } node ? Convert<T>(field, node) : default!;
+    }
+
+    public static T Parse<T>(string body, Func<JsonObject, T> read) =>
+        ParseNode(body) is JsonObject json
+            ? read(json)
+            : throw new ContractViolationException($"expected a JSON object, got: {Snippet(body)}");
+
+    public static IReadOnlyList<T> ParseArray<T>(string body, Func<JsonObject, T> read) =>
+        ParseNode(body) is JsonArray array && array.All(item => item is JsonObject)
+            ? [.. array.Select(item => read((JsonObject)item!))]
+            : throw new ContractViolationException($"expected a JSON array of objects, got: {Snippet(body)}");
+
+    private JsonNode? Field(string field) =>
+        json.TryGetPropertyValue(field, out var node)
+            ? node
+            : throw new ContractViolationException($"{description} has no '{field}'");
+
+    private T Convert<T>(string field, JsonNode node)
+    {
+        try
+        {
+            return node.Deserialize<T>()!;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException)
+        {
+            throw new ContractViolationException(
+                $"{description}'s '{field}' isn't of type {typeof(T).Name}: {node.ToJsonString()}");
+        }
+    }
+
+    private static JsonNode? ParseNode(string body)
+    {
+        try
+        {
+            return JsonNode.Parse(body);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal static string Snippet(string body) =>
+        body.Length == 0 ? "an empty body" : body.Length <= 200 ? body : $"{body[..200]}...";
+}
+```
+
+### acceptance.Drivers/Core/ApiContract.cs
+
+Some clauses aren't about any one domain: bodies are camelCase JSON, a response may carry fields no contract lists, and a rejection is a 400 `application/problem+json` body with `errors`. Those belong to the whole API, so they live here once rather than in each domain's contract, where two domains could come to disagree.
+
+The file follows the same shape as a driver file: the contract first, then the code that reads responses against it. `Outcome` turns a response into a `DriverResult`: any 2xx is a success, a rejection is a failure carrying the system's message, and anything else breaks the contract. A route that can't be rejected says so by leaving `canBeRejected` false. `Unexpected` describes a response the contract doesn't allow.
+
+```csharp
+using System.Net;
+using System.Text.Json.Nodes;
+
+namespace acceptance.Core.Drivers;
+
+/// <summary>
+/// What every API route must do, whatever its domain. Bodies are JSON with
+/// camelCase names. A response may carry fields no contract lists.
+/// </summary>
+internal static class ApiContract
+{
+    public const string ProblemJson = "application/problem+json";
+
+    /// <summary>A rejected request: 400, sent as <see cref="ProblemJson"/>.</summary>
+    public sealed class Rejection(JsonObject json) : ContractObject(json, "a rejection")
+    {
+        /// <summary>Messages by field, e.g. errors.title = ["A title is required"].</summary>
+        public Dictionary<string, string[]> Errors => Value<Dictionary<string, string[]>>("errors");
+    }
+}
+
+internal static class ApiResponseExtensions
+{
+    public static async Task<DriverResult> Outcome(this HttpResponseMessage response, bool canBeRejected = false)
+    {
+        if (response.IsSuccessStatusCode)
+            return DriverResult.Okay;
+
+        if (!canBeRejected
+            || response.StatusCode != HttpStatusCode.BadRequest
+            || response.Content.Headers.ContentType?.MediaType != ApiContract.ProblemJson)
+            throw await response.Unexpected();
+
+        var rejection = ContractObject.Parse(
+            await response.Content.ReadAsStringAsync(), json => new ApiContract.Rejection(json));
+        return DriverResult.Fail(rejection.Errors.Values.SelectMany(messages => messages).FirstOrDefault()
+            ?? throw new ContractViolationException("a rejection has no messages in 'errors'"));
+    }
+
+    public static async Task<ContractViolationException> Unexpected(this HttpResponseMessage response)
+    {
+        var request = response.RequestMessage!;
+        var body = await response.Content.ReadAsStringAsync();
+        return new ContractViolationException(
+            $"{request.Method} {request.RequestUri!.AbsolutePath} answered " +
+            $"{(int)response.StatusCode} {response.ReasonPhrase}{(body.Length > 0 ? $": {ContractObject.Snippet(body)}" : "")}");
     }
 }
 ```
@@ -824,37 +969,61 @@ internal interface ITodoEntryDriver
 
 ### acceptance.Drivers/Todos/ApiTodoDriver.cs
 
-The comment at the top is the API contract. You've just designed the endpoints; the agent will build them.
+The class at the top, `ApiTodoContract`, is the API contract for todos, on top of the clauses in `ApiContract` that every route shares. You've just designed the endpoints; the agent will build them. It works for the agent and for the driver at once. The agent reads the routes, the JSON fields and the doc comments. The driver reaches the API only through the same classes, so a route or field the driver uses is in the contract by construction.
+
+The doc comments follow one template. Each member gets a one-line `<summary>`, and behaviour a type can't express goes in `<remarks>`, one `<para>` per clause, each starting with "Must". Read-your-writes is such a clause. It's enforced because the driver's queries check once: if the API ever broke it, a spec would fail rather than wait it out.
+
+The driver checks exactly what the contract claims. A success is any 2xx, because no spec depends on `201` rather than `200`. Only adding a todo can be rejected, and only with a 400 `application/problem+json` body carrying `errors`. Anything else, such as a 500 whose body happens to say "A title is required", breaks the contract rather than passing as a rejection. An action reports a broken contract as a failed `DriverResult`, so the DSL still decides the verdict, and a broken arrangement through `Api.` is still reported as one. Two helpers do that for every action: `Send` for an action that is one request, and `SendAbout` for one that finds a todo first and then sends a request about it. Each action only names its request. A query can only answer yes or no, so it lets the exception through.
+
+`NewTodo` is a request, so it's a record the driver writes. The response types are `ContractObject`s the driver reads. None of them is shared with the app: if the app compiled against them, a rename on both sides would change the wire format and every spec would still pass.
 
 ```csharp
 using System.Net.Http.Json;
+using System.Text.Json.Nodes;
 using acceptance.Core.Drivers;
 
 namespace acceptance.Todos.Drivers;
 
-// API contract:
-//   GET    /api/todos                  -> 200 [{ id, title, completed }]
-//   POST   /api/todos                  -> 201, or 400 ValidationProblemDetails when rejected:
-//                                         { errors: { "<field>": ["<message>", ...] } },
-//                                         e.g. errors.title = ["A title is required"]
-//   POST   /api/todos/{id}/complete    -> 2xx
-//
-// A read sees a write as soon as the write's response arrives (read-your-writes),
-// so queries check once.
+/// <summary>
+/// The HTTP interface the API must expose for todos, on top of what
+/// <see cref="ApiContract"/> asks of every route.
+/// </summary>
+/// <remarks>
+/// <para>Must let a read see a write as soon as the write's response arrives
+/// (read-your-writes), so queries check once.</para>
+/// </remarks>
+internal static class ApiTodoContract
+{
+    /// <summary>
+    /// GET: 2xx with an array of <see cref="Todo"/>.
+    /// POST a <see cref="NewTodo"/>: 2xx, or 400 with an <see cref="ApiContract.Rejection"/>.
+    /// </summary>
+    public const string Todos = "/api/todos";
+
+    /// <summary>POST with no body: 2xx.</summary>
+    public static string Complete(int id) => $"/api/todos/{id}/complete";
+
+    public sealed record NewTodo
+    {
+        public required string Title { get; init; }
+    }
+
+    public sealed class Todo(JsonObject json) : ContractObject(json, "a todo")
+    {
+        public int Id => Value<int>("id");
+        public string Title => Value<string>("title");
+        public bool Completed => Value<bool>("completed");
+    }
+}
 
 internal class ApiTodoDriver(HttpClient http) : ITodoDriver
 {
-    public async Task<DriverResult> Add(string title) =>
-        await ToResult(await http.PostAsJsonAsync("/api/todos", new { title }));
+    public Task<DriverResult> Add(string title) =>
+        Send(() => http.PostAsJsonAsync(ApiTodoContract.Todos, new ApiTodoContract.NewTodo { Title = title }),
+            canBeRejected: true);
 
-    public async Task<DriverResult> Complete(string title)
-    {
-        var todo = await Find(title);
-        if (todo is null)
-            return DriverResult.Fail($"No todo titled '{title}'");
-
-        return await ToResult(await http.PostAsync($"/api/todos/{todo.Id}/complete", null));
-    }
+    public Task<DriverResult> Complete(string title) =>
+        SendAbout(title, todo => http.PostAsync(ApiTodoContract.Complete(todo.Id), null));
 
     public async Task<bool> IsShown(string title) =>
         await Find(title) is not null;
@@ -862,35 +1031,38 @@ internal class ApiTodoDriver(HttpClient http) : ITodoDriver
     public async Task<bool> IsComplete(string title) =>
         (await Find(title))?.Completed == true;
 
-    private static async Task<DriverResult> ToResult(HttpResponseMessage response) =>
-        response.IsSuccessStatusCode
-            ? DriverResult.Okay
-            : DriverResult.Fail(await BodyOrProblem(response));
-    
-    private static async Task<string> BodyOrProblem(HttpResponseMessage response)
+    private static Task<DriverResult> Send(
+        Func<Task<HttpResponseMessage>> request, bool canBeRejected = false) =>
+        DriverResult.TryCatchAsync<ContractViolationException>(
+            async () => await (await request()).Outcome(canBeRejected));
+
+    private Task<DriverResult> SendAbout(
+        string title, Func<ApiTodoContract.Todo, Task<HttpResponseMessage>> request) =>
+        DriverResult.TryCatchAsync<ContractViolationException>(async () =>
+            await Find(title) is { } todo
+                ? await (await request(todo)).Outcome()
+                : DriverResult.Fail($"No todo titled '{title}'"));
+
+    private async Task<ApiTodoContract.Todo?> Find(string title)
     {
-        if (response.Content.Headers.ContentType?.MediaType != "application/problem+json")
-            return await response.Content.ReadAsStringAsync();
+        var response = await http.GetAsync(ApiTodoContract.Todos);
+        if (!response.IsSuccessStatusCode)
+            throw await response.Unexpected();
 
-        var problem = await response.Content.ReadFromJsonAsync<ProblemDto>();
-        return problem?.Errors?.Values.SelectMany(messages => messages).FirstOrDefault()
-            ?? problem?.Detail
-            ?? problem?.Title
-            ?? "";
-    }
-
-    private async Task<TodoDto?> Find(string title) =>
-        (await http.GetFromJsonAsync<TodoDto[]>("/api/todos"))!
+        return ContractObject.ParseArray(
+                await response.Content.ReadAsStringAsync(), json => new ApiTodoContract.Todo(json))
             .FirstOrDefault(todo => todo.Title == title);
-
-    private record TodoDto(int Id, string Title, bool Completed);
-    private record ProblemDto(string? Title, string? Detail, Dictionary<string, string[]>? Errors);
+    }
 }
 ```
 
 ### acceptance.Drivers/Todos/UiTodoDriver.cs
 
-This comment is the UI contract: the `data-testid` attributes Angular must expose. Nothing here depends on CSS classes or layout, so the agent can restyle freely. It's the UI channel's one todo driver, implementing both capabilities. `FillAsync` fires an `input` event, which is what the title input listens to, so there's no need to type character by character.
+`UiTodoContract` is the UI contract: the page, and the `data-testid` and data attributes Angular must expose. Nothing here depends on CSS classes or layout, so the agent can restyle freely. Angular can't use these constants, and shouldn't: the agent reads them, and the driver uses nothing else.
+
+Each clause is something the driver or a spec enforces. `add-todo` must stay enabled, because Playwright waits for a disabled button until it times out. A new todo must appear without a reload, because the driver waits for it on the same page. The todo's title must match exactly, because the locator does. `data-completed` is only promised to be `"true"` once a todo is complete, because nothing checks the `"false"` case yet. When a spec does, the clause grows with it.
+
+It's the UI channel's one todo driver, implementing both capabilities. `FillAsync` fires an `input` event, which is what the title input listens to, so there's no need to type character by character.
 
 ```csharp
 using System.Text.RegularExpressions;
@@ -899,54 +1071,84 @@ using acceptance.Core.Drivers;
 
 namespace acceptance.Todos.Drivers;
 
-// UI contract (data-testid attributes):
-//   new-todo-title           text input for a new todo's title
-//   add-todo                 submit button; stays enabled, rejections show an error
-//   title-too-long-warning   visible while the title being typed is too long,
-//                            before the todo is submitted
-//   todo-item                one per todo, with data-completed="true" or "false"
-//   todo-title               the title text inside a todo-item
-//   complete-todo            control inside a todo-item that marks it complete
-//   error-message            visible when the last action was rejected
+/// <summary>
+/// The <c>data-testid</c> attributes and data attributes the UI must expose
+/// for todos. Nothing here depends on CSS classes or layout.
+/// </summary>
+internal static class UiTodoContract
+{
+    /// <summary>The page that shows the todos and adds new ones.</summary>
+    public const string Page = "/";
+
+    /// <summary>Text input for a new todo's title.</summary>
+    /// <remarks><para>Must react to each input event, not only to submitting.</para></remarks>
+    public const string NewTodoTitle = "new-todo-title";
+
+    /// <summary>Button that submits the new todo.</summary>
+    /// <remarks>
+    /// <para>Must show the new todo without a reload.</para>
+    /// <para>Must stay enabled: a rejected todo shows <see cref="ErrorMessage"/> instead.</para>
+    /// </remarks>
+    public const string AddTodo = "add-todo";
+
+    /// <summary>Shown while the title being typed is too long, before the todo is submitted.</summary>
+    public const string TitleTooLongWarning = "title-too-long-warning";
+
+    /// <summary>One per todo.</summary>
+    public const string TodoItem = "todo-item";
+
+    /// <summary>Inside a <see cref="TodoItem"/>, holding exactly the todo's title.</summary>
+    public const string TodoTitle = "todo-title";
+
+    /// <summary>Control inside a <see cref="TodoItem"/> that marks it complete.</summary>
+    /// <remarks><para>Must show the todo as complete without a reload.</para></remarks>
+    public const string CompleteTodo = "complete-todo";
+
+    /// <summary>On a <see cref="TodoItem"/> once the todo is complete.</summary>
+    public const string Completed = "[data-completed='true']";
+
+    /// <summary>Shown when the last action was rejected, holding the reason.</summary>
+    public const string ErrorMessage = "error-message";
+}
 
 internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
 {
     public async Task<DriverResult> Add(string title)
     {
-        await page.GotoAsync("/");
-        await page.GetByTestId("new-todo-title").FillAsync(title);
-        await page.GetByTestId("add-todo").ClickAsync();
+        await page.GotoAsync(UiTodoContract.Page);
+        await page.GetByTestId(UiTodoContract.NewTodoTitle).FillAsync(title);
+        await page.GetByTestId(UiTodoContract.AddTodo).ClickAsync();
         return await Outcome(LocateTodo(title));
     }
 
     public async Task<DriverResult> Complete(string title)
     {
-        await page.GotoAsync("/");
-        await LocateTodo(title).GetByTestId("complete-todo").ClickAsync();
+        await page.GotoAsync(UiTodoContract.Page);
+        await LocateTodo(title).GetByTestId(UiTodoContract.CompleteTodo).ClickAsync();
         return await Outcome(LocateCompletedTodo(title));
     }
 
     public async Task<bool> IsShown(string title)
     {
-        await page.GotoAsync("/");
+        await page.GotoAsync(UiTodoContract.Page);
         return await Eventually(LocateTodo(title));
     }
 
     public async Task<bool> IsComplete(string title)
     {
-        await page.GotoAsync("/");
+        await page.GotoAsync(UiTodoContract.Page);
         return await Eventually(LocateCompletedTodo(title));
     }
 
     // FillAsync fires an input event, which is what the title input listens to.
     public async Task TypeTitle(string title)
     {
-        await page.GotoAsync("/");
-        await page.GetByTestId("new-todo-title").FillAsync(title);
+        await page.GotoAsync(UiTodoContract.Page);
+        await page.GetByTestId(UiTodoContract.NewTodoTitle).FillAsync(title);
     }
 
     public Task<bool> IsTitleTooLongWarningShown() =>
-        Eventually(page.GetByTestId("title-too-long-warning"));
+        Eventually(page.GetByTestId(UiTodoContract.TitleTooLongWarning));
 
     // Waits for a yes, so a no takes the full timeout: to check that something
     // is absent, wait for it to be hidden instead of negating this.
@@ -958,10 +1160,10 @@ internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
     }
 
     private ILocator LocateTodo(string title) =>
-        page.GetByTestId("todo-item").Filter(new()
+        page.GetByTestId(UiTodoContract.TodoItem).Filter(new()
         {
             Has = page
-                    .GetByTestId("todo-title")
+                    .GetByTestId(UiTodoContract.TodoTitle)
                     .Filter(new()
                     {
                         HasTextRegex = new Regex($"^{Regex.Escape(title)}$")
@@ -969,11 +1171,11 @@ internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
         });
 
     private ILocator LocateCompletedTodo(string title) =>
-        LocateTodo(title).And(page.Locator("[data-completed='true']"));
+        LocateTodo(title).And(page.Locator(UiTodoContract.Completed));
 
     private async Task<DriverResult> Outcome(ILocator success)
     {
-        var error = page.GetByTestId("error-message");
+        var error = page.GetByTestId(UiTodoContract.ErrorMessage);
         var result = await DriverResult.TryCatchAsync<TimeoutException>(
             () => success.Or(error).First.WaitForAsync()
         );
@@ -1329,7 +1531,7 @@ public sealed class DslAnalyzer : DiagnosticAnalyzer
 
 ### The DSL's unit tests
 
-The specs exercise the DSL every time they pass, but only its happy paths. The code for when something goes wrong, such as an arrangement that fails or a channel that lacks a capability, never runs in a passing suite, so a mistake there would only show on the day you need its message to be right. `acceptance.Dsl.UnitTests` tests that code directly. The drivers and the wiring have no unit tests: they only mean something against a running system, so the acceptance suite is their test.
+The specs exercise the DSL every time they pass, but only its happy paths. The code for when something goes wrong, such as an arrangement that fails or a channel that lacks a capability, never runs in a passing suite, so a mistake there would only show on the day you need its message to be right. `acceptance.Dsl.UnitTests` tests that code directly. The drivers and the wiring have no unit tests: they only mean something against a running system, so the acceptance suite is their test. The one exception is `ContractObject`, whose job is to fail when the system breaks a contract, which a passing suite never shows.
 
 ### acceptance.Dsl.UnitTests/Todo.Acceptance.Dsl.UnitTests.csproj
 
@@ -1594,6 +1796,115 @@ public class VocabularyTests
 }
 ```
 
+### acceptance.Dsl.UnitTests/Core/ContractObjectTests.cs
+
+Each way a system can break a contract gets the message it will show. The drivers project already lets this test project in through `InternalsVisibleTo`.
+
+```csharp
+using System.Text.Json.Nodes;
+
+namespace acceptance.Core.Drivers.UnitTests;
+
+public class ContractObjectTests
+{
+    private sealed class Sample(JsonObject json) : ContractObject(json, "a sample")
+    {
+        public int Id => Value<int>("id");
+        public string Title => Value<string>("title");
+        public DateTimeOffset? Due => ValueOrNull<DateTimeOffset?>("due");
+        public int WronglyNullable => ValueOrNull<int>("id");
+    }
+
+    private static Sample Read(string body) => ContractObject.Parse(body, json => new Sample(json));
+
+    private static string Broken(Func<object?> read) =>
+        Assert.Throws<ContractViolationException>(read).Message;
+
+    [Fact]
+    public void AFieldIsReadByItsExactWireName()
+    {
+        Assert.Equal(7, Read("""{ "id": 7 }""").Id);
+    }
+
+    [Fact]
+    public void FieldsTheContractDoesNotListAreIgnored()
+    {
+        Assert.Equal(7, Read("""{ "id": 7, "colour": "blue" }""").Id);
+    }
+
+    [Fact]
+    public void AMissingFieldBreaksTheContract()
+    {
+        Assert.Equal("Contract broken: a sample has no 'title'", Broken(() => Read("""{ "id": 7 }""").Title));
+    }
+
+    [Fact]
+    public void AFieldInAnotherCaseIsMissing()
+    {
+        Assert.Equal("Contract broken: a sample has no 'id'", Broken(() => Read("""{ "Id": 7 }""").Id));
+    }
+
+    [Fact]
+    public void ANullValueBreaksTheContract()
+    {
+        Assert.Equal("Contract broken: a sample's 'title' is null", Broken(() => Read("""{ "title": null }""").Title));
+    }
+
+    [Fact]
+    public void AValueOfTheWrongTypeBreaksTheContract()
+    {
+        Assert.Equal("Contract broken: a sample's 'id' isn't of type Int32: \"7\"",
+            Broken(() => Read("""{ "id": "7" }""").Id));
+    }
+
+    [Fact]
+    public void ANullableFieldCanBeNull()
+    {
+        Assert.Null(Read("""{ "due": null }""").Due);
+    }
+
+    [Fact]
+    public void ANullableFieldIsStillRequired()
+    {
+        Assert.Equal("Contract broken: a sample has no 'due'", Broken(() => Read("{}").Due));
+    }
+
+    [Fact]
+    public void ANullableFieldNeedsANullableType()
+    {
+        Assert.Throws<InvalidOperationException>(() => Read("""{ "id": 7 }""").WronglyNullable);
+    }
+
+    [Fact]
+    public void ABodyThatIsNotAnObjectBreaksTheContract()
+    {
+        Assert.Equal("Contract broken: expected a JSON object, got: [1]", Broken(() => Read("[1]")));
+    }
+
+    [Fact]
+    public void AnArrayOfObjectsIsReadInOrder()
+    {
+        var samples = ContractObject.ParseArray("""[{ "id": 1 }, { "id": 2 }]""", json => new Sample(json));
+
+        Assert.Equal(new[] { 1, 2 }, samples.Select(sample => sample.Id));
+    }
+
+    [Fact]
+    public void AnArrayWithSomethingOtherThanObjectsBreaksTheContract()
+    {
+        Assert.Equal("Contract broken: expected a JSON array of objects, got: [1]",
+            Broken(() => ContractObject.ParseArray("[1]", json => new Sample(json))));
+    }
+
+    [Fact]
+    public void AnEmptyBodyBreaksTheContract()
+    {
+        Assert.Equal("Contract broken: expected a JSON array of objects, got: an empty body",
+            Broken(() => ContractObject.ParseArray("", json => new Sample(json))));
+    }
+}
+```
+
 Run `dotnet build acceptance.Specs`, which builds the drivers, the DSL, the analyzer and the specs. It should compile with no specs yet. Then run `dotnet test acceptance.Dsl.UnitTests`, which should pass. Commit.
 
 ## Step 5: Roles and guardrails
@@ -1679,8 +1990,13 @@ The working agreement every session shares, whatever its role. Claude Code reads
 
 ## Always
 - Never commit or push. The human commits after review.
-- The drivers in `acceptance.Drivers/<Domain>` define the contract: API routes,
-  JSON shape and the UI's `data-testid` attributes.
+- The drivers in `acceptance.Drivers/<Domain>` define the contract. Each
+  driver file opens with its contract class, such as `ApiTodoContract`:
+  the routes, JSON fields and `data-testid` attributes the system must
+  expose, with doc comments for what a type can't say. Clauses every API
+  route shares are in `ApiContract`, in `acceptance.Drivers/Core`. The
+  driver reaches the system only through these, and the app never
+  references them.
 - Specs describe behaviour in domain language. Every spec must pass on
   every channel unless it is marked `[Fact, Channels(...)]`, or
   `[Pending]`: written but not started, and skipped. Only the human
@@ -1709,6 +2025,7 @@ The working agreement every session shares, whatever its role. Claude Code reads
 - Don't add code comments unless the human asks for one. If a change makes an
   existing comment wrong, correct it, keeping it no longer than it was.
   Do not embellish existing comments. You may remove comments that aren't needed.
+  Contract classes are the exception: their doc comments are part of the contract.
 ```
 
 **`.claude/roles.json`**
@@ -1898,6 +2215,44 @@ You help the human write executable specifications. You never implement them.
 - When a spec needs new DSL methods or driver contract (endpoints, status
   codes, `data-testid` values), propose them and explain the decisions
   they force. Ask about anything the human hasn't decided.
+- Write the contract as code, in the contract class at the top of the
+  driver's file, such as `ApiTodoContract` or `UiTodoContract`. A clause
+  every API route shares goes in `ApiContract` in `acceptance.Drivers/Core`:
+  - The driver reaches the system only through its contract class. No
+    route, field name or `data-testid` is written anywhere else.
+  - A clause states only what a driver depends on, and everything a
+    driver depends on is a clause. The driver checks exactly what the
+    contract claims and treats anything else as broken. A success is any
+    2xx unless a spec depends on more.
+  - Read response fields through `ContractObject`: `Value` for a field
+    that is always present and never null, `ValueOrNull` for one that is
+    always present but may be null. A response field is never sometimes
+    absent. A field is checked when a driver reads it, so a clause for a
+    queued spec can't turn a started spec red.
+  - A request field is optional only if some driver call sends it and
+    another leaves it out, as an overload without it does. Leave it out
+    on the wire with `[JsonIgnore(Condition =
+    JsonIgnoreCondition.WhenWritingNull)]`; never send `null` for "not
+    chosen".
+  - Give each member a one-line `<summary>`. Put behaviour a type can't
+    express in `<remarks>`, one `<para>` per clause, each starting with
+    "Must". The driver or a spec must enforce every clause.
+  - An action reports a broken contract as a failed `DriverResult`, so
+    the DSL still decides the verdict. A query, which can't report a
+    reason, lets the `ContractViolationException` through.
+- Never change or remove a clause that a started spec depends on in one
+  step: the branch would go red, and the app agent couldn't tell a
+  requested change from a regression. Expand, then contract:
+  1. Add the new clause beside the old one, with a queued spec that needs
+     it. The app agent makes the system meet both.
+  2. Once that's committed, move the driver to the new clause and remove
+     the old one, in a change of its own. The branch stays green, because
+     the system meets both. The system may go on sending what the
+     contract no longer lists, since unlisted fields are ignored; whether
+     to drop it is for the human.
+  If the old and new clauses can't both hold, replace the started spec
+  with the new one, marked `[Pending]`, in a single change, and tell the
+  human that the old behaviour is unguarded until the new spec is started.
 - Prefer specs for every channel. Use `[Fact, Channels(...)]` only for
   behaviour a channel genuinely lacks, and split a business rule from its
   channel-specific feedback.
@@ -1925,8 +2280,12 @@ or the harness.
 - Implement specs with the `implement-spec` skill. A task is done when
   `pwsh -File scripts/check-done.ps1` passes.
 - The committed spec and the driver contracts are the whole requirement.
-  If they are ambiguous or leave a decision open, stop and ask. Don't fill
-  gaps with guesses.
+  Each contract is the class at the top of a driver file, such as
+  `ApiTodoContract`, with its doc comments, plus `ApiContract` in
+  `acceptance.Drivers/Core` for every API route. If they are ambiguous or leave
+  a decision open, stop and ask. Don't fill gaps with guesses.
+- Meet the contract on the wire. Never reference the acceptance projects
+  from the app.
 - Test-drive all logic: write each unit test before its code, and cover
   every branch, boundary, invalid input and error path. Every test must
   assert something meaningful.
@@ -2023,9 +2382,16 @@ change broke the build, undo that change only.
    is named, stop and ask which one. Run
    `pwsh -File scripts/check-ready-to-implement.ps1 -Spec <SpecName>`. If it fails, stop and
    report its output.
-2. Read the target spec and the contract comments in the driver files.
+2. Read the target spec, the contract classes at the top of the driver
+   files, and `ApiContract` in `acceptance.Drivers/Core`.
 3. Run `pwsh -File scripts/run-acceptance-tests.ps1`. Confirm the target spec fails
-   because the behaviour is missing, not because of broken plumbing.
+   because the behaviour is missing, not because of broken plumbing:
+   - every other started spec passes, so the branch was green;
+   - the target spec fails at a step that the passing specs don't need.
+   A failure starting `Contract broken:` means the system and a driver's
+   contract disagree, not which one is wrong. Go on only if the
+   disagreement is the change the target spec asks for. If meeting it
+   would change what the system already does for anything else, stop.
    If it fails for any other reason, or already passes, stop and report.
 4. Implement in small steps, following the testing rules in your role instructions,
    until the definition of done in CLAUDE.md is met.
@@ -2101,7 +2467,7 @@ Everything here goes through `Sut.`, because adding a todo is the behaviour unde
 pwsh -File scripts/run-acceptance-tests.ps1
 ```
 
-The API run should fail on `Sut.Todos.Add` with "Could not add todo 'Buy milk'", because the API has no `/api/todos` yet. The UI run should time out looking for `new-todo-title`. If it fails anywhere else, your plumbing has a bug; fix that first.
+The API run should fail on `Sut.Todos.Add` with "Could not add todo 'Buy milk'. The system said: Contract broken: POST /api/todos answered 404 Not Found", because the API has no `/api/todos` yet. The UI run should time out looking for `new-todo-title`. If it fails anywhere else, your plumbing has a bug; fix that first.
 
 **3. Commit the spec.** `git add -A && git commit -m "Spec: user can add a todo"`
 
@@ -2187,7 +2553,7 @@ Run the loop exactly as before.
 
 1. Write the spec first, using DSL methods that don't exist yet, phrased how you'd say it out loud. Arrange through `Api.`, act and check through `Sut.`, and name every argument.
 2. List the new methods on the domain's DSL interfaces: `ITodosSutDsl` for what the spec does and checks through `Sut.`, and `ITodosApiDsl` for anything new it needs to arrange, which must be a must-succeed action. Then implement them in `TodosDsl`, passing every name through `Alias`. A new area of the business gets its own DSL class, interfaces, drivers and wiring parts instead.
-3. Add what the DSL needs to `ITodoDriver`, then decide the contract: which endpoint and status code for the API driver, which `data-testid` for the UI driver. Update the contract comments.
+3. Add what the DSL needs to `ITodoDriver`, then decide the contract: which endpoint and status code for the API driver, which `data-testid` for the UI driver. Add them to the contract classes, `ApiTodoContract` and `UiTodoContract`, and use them only from there.
 4. Watch it fail on both channels for the right reason, commit, hand over.
 
 Two rules apply as the DSL grows. When a spec could leave a parameter out, model what a user who doesn't care actually does: if they leave the choice to the system, add an overload without the parameter, and let a spec state what the system then does. That's a product default, and it's a requirement. Give a parameter a DSL default, a value the harness fills in for the user, only when the user must supply some value but the spec doesn't care which. Make it a real domain value, and declare it on the interface; the analyzer rejects a default on the class (ACC002). And when a parameter takes a value in domain language, such as `due: "yesterday"`, the DSL translates it with a `Vocabulary`, which throws on any value it doesn't recognise, saying the spec is wrong rather than the system. The next step puts both rules to work.
@@ -2275,14 +2641,47 @@ public async Task ConfirmPriority(string title, string priority) =>
 
 Each driver then turns `Priority` into its own channel's format: the API driver sends `"high"` in the JSON, and the UI driver picks `high` in a select. The words in the specs, the enum and each channel's format are three separate things, so the API could spell priorities differently tomorrow without any spec changing.
 
-**4. Decide the contract.** `ITodoDriver` gains `Add(title, priority)` beside the original `Add(title)`, and a `HasPriority(title, priority)` that waits for a yes before answering no, like the other queries. Update the contract comments:
+**4. Decide the contract.** `ITodoDriver` gains `Add(title, priority)` beside the original `Add(title)`, and a `HasPriority(title, priority)` that waits for a yes before answering no, like the other queries. Then the contract classes:
 
-- **API:** `POST /api/todos` takes `{ title }` or `{ title, priority }`, where priority is `"low"`, `"normal"` or `"high"`, and `GET` returns each todo's `priority`.
-- **UI:** a `new-todo-priority` select with the options `low`, `normal` and `high`, and a `data-priority` attribute on each `todo-item`, like `data-completed`.
+- **API:** `NewTodo` gains an optional `Priority`, and `Todo` gains a `Priority` the driver reads. Each channel spells priorities its own way, so the contract also says how: `"low"`, `"normal"` or `"high"`.
+
+  ```csharp
+  public sealed record NewTodo
+  {
+      public required string Title { get; init; }
+
+      /// <summary>Left out when the user doesn't choose one.</summary>
+      [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+      public string? Priority { get; init; }
+  }
+
+  public sealed class Todo(JsonObject json) : ContractObject(json, "a todo")
+  {
+      public int Id => Value<int>("id");
+      public string Title => Value<string>("title");
+      public bool Completed => Value<bool>("completed");
+      public string Priority => Value<string>("priority");
+  }
+
+  /// <summary>How the API spells each priority, in requests and responses.</summary>
+  public static string Wire(Priority priority) => priority switch
+  {
+      Priority.Low => "low",
+      Priority.Normal => "normal",
+      Priority.High => "high",
+      _ => throw new ArgumentOutOfRangeException(nameof(priority)),
+  };
+  ```
+
+- **UI:** a `new-todo-priority` select with an option for each priority, and a `data-priority` attribute on each `todo-item`, like `data-completed`.
+
+The two sides of priority are treated differently, on purpose. In a request, priority is optional, and that's real: `Add(title)` leaves it out and `Add(title, priority)` sends it, and a spec exercises each. `[JsonIgnore]` makes the driver leave the field out rather than send `null`, so the spec without a priority really tests a todo added without one. A request field is optional only when both forms are exercised like this. Otherwise the contract would promise something no spec checks, and the agent couldn't tell.
+
+In a response, priority is required: every todo has one, so `Value` insists it's there and not null. Where a value can genuinely be missing, such as the time a todo was completed, which an open todo doesn't have, the field is still always present, and `ValueOrNull` reads it as `null`. One way to say "no value" leaves the agent one way to be right.
 
 Each driver's original `Add(title)` is untouched: the API driver still sends only the title, and the UI driver never touches the select. That's what not choosing looks like on each channel, and it's what the second spec relies on. What the system does when nobody chooses isn't in the contract; it's a product rule, so the spec decides it.
 
-**5. Watch them fail, for the right reason.** Run `pwsh -File scripts/run-acceptance-tests.ps1`. On the API, both new specs fail at `ConfirmPriority`, because the API ignores a field it doesn't know and returns no priority. On the UI, the first times out looking for `new-todo-priority`, and the second fails at `ConfirmPriority`, because no `todo-item` has a `data-priority`. Every other spec still passes on both channels, running exactly the code it ran before.
+**5. Watch them fail, for the right reason.** Run `pwsh -File scripts/run-acceptance-tests.ps1`. On the API, both new specs fail at `ConfirmPriority` with "Contract broken: a todo has no 'priority'", because the API ignores a field it doesn't know and returns no priority. On the UI, the first times out looking for `new-todo-priority`, and the second fails at `ConfirmPriority`, because no `todo-item` has a `data-priority`. Every other spec still passes on both channels, running exactly the code it ran before. Every todo the API returns now lacks a field the contract lists, yet `ConfirmShown` still passes, because the driver checks `priority` only when a spec asks about it. That's what lets you queue a spec whose contract the system doesn't meet yet without turning the branch red.
 
 **6. Misspell a word.** Change `"high"` to `"hihg"` and run the specs again. Both channels fail with "The spec is wrong: 'hihg' is not a recognised priority. Use one of: low, normal, high." before anything is sent to the system. That's the third kind of failure: not the system misbehaving, and not an arrangement failing, but the spec being wrong. A passing suite never shows this message, so `VocabularyTests` in `acceptance.Dsl.UnitTests` keeps it right. Change the word back.
 
@@ -2352,14 +2751,14 @@ Through the API, one synchronous `GET` returns the complete, current list, so th
 
 Don't fix this in the spec by confirming the todo is shown before deleting it. That puts timing into the spec, and doesn't help anyway: the later check opens a fresh page, which the earlier sighting says nothing about. In both drivers, `Delete` already has to find the todo before it can act on it.
 
-**4. Decide the contract.** `ITodoDriver` gains `Delete(title)` and `IsGone(title)`. Update the contract comments:
+**4. Decide the contract.** `ITodoDriver` gains `Delete(title)` and `IsGone(title)`. Then the contract classes:
 
-- **API:** `DELETE /api/todos/{id}` returns 2xx.
+- **API:** a `TodoById(id)` route, where `DELETE` returns 2xx, and a `Delete` that finds the todo's id first, as `Complete` does.
 - **UI:** a `delete-todo` control inside each `todo-item`, and a `todo-list` element with `data-loaded="true"` once the todos have been fetched.
 
 After a click, the UI driver waits on the same page for the todo to disappear, without reloading, just as `Add` waits for a new todo to appear. If deleting didn't update the page, the spec would rightly fail.
 
-**5. Watch them fail, for the right reason.** Run `pwsh -File scripts/run-acceptance-tests.ps1`. On the API, both specs fail at `Delete` with "Could not delete todo 'Buy milk'. The system said: 404 Not Found". On the UI, they time out looking for `delete-todo`.
+**5. Watch them fail, for the right reason.** Run `pwsh -File scripts/run-acceptance-tests.ps1`. On the API, both specs fail at `Delete` with "Could not delete todo 'Buy milk'. The system said: Contract broken: DELETE /api/todos/1 answered 404 Not Found", with whatever id the todo was given. On the UI, they time out looking for `delete-todo`.
 
 **6. Prove the absence check can fail.** Add a deliberately wrong spec that never deletes anything:
 
@@ -2429,6 +2828,7 @@ If a spec breaks during 1 or 2, look at why. It usually means the spec or driver
 | "Docker Desktop couldn't be started from here" | Your Docker Desktop predates its CLI, or you use Docker Engine; start Docker yourself |
 | Every API call returns 502 | The API container isn't up yet; wait a few seconds, or check `docker compose logs api` |
 | UI driver times out at the add button | The agent disabled the button for blank input; the contract says it stays enabled |
+| "Contract broken: …" | The system and a contract class disagree: an unexpected status, a body that isn't the agreed JSON, or a field that's missing, null or of the wrong type. It doesn't say which one is wrong. If only a newly started spec fails, and on the change it asks for, it's missing behaviour for the app agent. If other started specs fail too, something broke the system or the plumbing. If the system deliberately does something else, the contract may be the side that's wrong |
 | UI tests pass but the API channel fails | Logic lives only in Angular; validation must also be in the API |
 | Playwright says no browser is installed | Re-run the `playwright.ps1 install chromium` step after any package upgrade |
 | Old behaviour after the agent's changes | You started the stack by hand without `--build`; `scripts/run-acceptance-tests.ps1` always rebuilds |

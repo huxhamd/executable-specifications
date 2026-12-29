@@ -18,8 +18,13 @@
 
 ## Always
 - Never commit or push. The human commits after review.
-- The drivers in `acceptance.Drivers/<Domain>` define the contract: API routes,
-  JSON shape and the UI's `data-testid` attributes.
+- The drivers in `acceptance.Drivers/<Domain>` define the contract. Each
+  driver file opens with its contract class, such as `ApiTodoContract`:
+  the routes, JSON fields and `data-testid` attributes the system must
+  expose, with doc comments for what a type can't say. Clauses every API
+  route shares are in `ApiContract`, in `acceptance.Drivers/Core`. The
+  driver reaches the system only through these, and the app never
+  references them.
 - Specs describe behaviour in domain language. Every spec must pass on
   every channel unless it is marked `[Fact, Channels(...)]`, or
   `[Pending]`: written but not started, and skipped. Only the human
@@ -48,3 +53,4 @@
 - Don't add code comments unless the human asks for one. If a change makes an
   existing comment wrong, correct it, keeping it no longer than it was.
   Do not embellish existing comments. You may remove comments that aren't needed.
+  Contract classes are the exception: their doc comments are part of the contract.
