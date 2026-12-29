@@ -5,8 +5,9 @@ or the harness.
   `pwsh -File scripts/check-done.ps1` passes.
 - The committed spec and the driver contracts are the whole requirement.
   Each contract is the class at the top of a driver file, such as
-  `ApiTodoContract`, with its doc comments, plus `ApiContract` in
-  `acceptance.Drivers/Core` for every API route. If they are ambiguous or leave
+  `ApiTodoContract`, with its doc comments, plus `ApiContract` and
+  `UiContract` in `acceptance.Drivers/Core` for every API route and every
+  page. If they are ambiguous or leave
   a decision open, stop and ask. Don't fill gaps with guesses.
 - Meet the contract on the wire. Never reference the acceptance projects
   from the app.

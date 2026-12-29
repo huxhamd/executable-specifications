@@ -6,7 +6,7 @@ namespace acceptance.Todos.Drivers;
 
 /// <summary>
 /// The <c>data-testid</c> attributes and data attributes the UI must expose
-/// for todos. Nothing here depends on CSS classes or layout.
+/// for todos, on top of what <see cref="UiContract"/> asks of every page.
 /// </summary>
 internal static class UiTodoContract
 {
@@ -20,7 +20,7 @@ internal static class UiTodoContract
     /// <summary>Button that submits the new todo.</summary>
     /// <remarks>
     /// <para>Must show the new todo without a reload.</para>
-    /// <para>Must stay enabled: a rejected todo shows <see cref="ErrorMessage"/> instead.</para>
+    /// <para>Must stay enabled: a rejected todo shows <see cref="UiContract.ErrorMessage"/> instead.</para>
     /// </remarks>
     public const string AddTodo = "add-todo";
 
@@ -39,9 +39,6 @@ internal static class UiTodoContract
 
     /// <summary>On a <see cref="TodoItem"/> once the todo is complete.</summary>
     public const string Completed = "[data-completed='true']";
-
-    /// <summary>Shown when the last action was rejected, holding the reason.</summary>
-    public const string ErrorMessage = "error-message";
 }
 
 internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
@@ -51,26 +48,26 @@ internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
         await page.GotoAsync(UiTodoContract.Page);
         await page.GetByTestId(UiTodoContract.NewTodoTitle).FillAsync(title);
         await page.GetByTestId(UiTodoContract.AddTodo).ClickAsync();
-        return await Outcome(LocateTodo(title));
+        return await page.OutcomeOfShowing(LocateTodo(title));
     }
 
     public async Task<DriverResult> Complete(string title)
     {
         await page.GotoAsync(UiTodoContract.Page);
         await LocateTodo(title).GetByTestId(UiTodoContract.CompleteTodo).ClickAsync();
-        return await Outcome(LocateCompletedTodo(title));
+        return await page.OutcomeOfShowing(LocateCompletedTodo(title));
     }
 
     public async Task<bool> IsShown(string title)
     {
         await page.GotoAsync(UiTodoContract.Page);
-        return await Eventually(LocateTodo(title));
+        return await LocateTodo(title).Eventually();
     }
 
     public async Task<bool> IsComplete(string title)
     {
         await page.GotoAsync(UiTodoContract.Page);
-        return await Eventually(LocateCompletedTodo(title));
+        return await LocateCompletedTodo(title).Eventually();
     }
 
     // FillAsync fires an input event, which is what the title input listens to.
@@ -81,16 +78,7 @@ internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
     }
 
     public Task<bool> IsTitleTooLongWarningShown() =>
-        Eventually(page.GetByTestId(UiTodoContract.TitleTooLongWarning));
-
-    // Waits for a yes, so a no takes the full timeout: to check that something
-    // is absent, wait for it to be hidden instead of negating this.
-    private static async Task<bool> Eventually(ILocator locator)
-    {
-        var result = await DriverResult.TryCatchAsync<TimeoutException>(
-            () => locator.WaitForAsync());
-        return !result.IsFailed;
-    }
+        page.GetByTestId(UiTodoContract.TitleTooLongWarning).Eventually();
 
     private ILocator LocateTodo(string title) =>
         page.GetByTestId(UiTodoContract.TodoItem).Filter(new()
@@ -105,19 +93,4 @@ internal class UiTodoDriver(IPage page) : ITodoDriver, ITodoEntryDriver
 
     private ILocator LocateCompletedTodo(string title) =>
         LocateTodo(title).And(page.Locator(UiTodoContract.Completed));
-
-    private async Task<DriverResult> Outcome(ILocator success)
-    {
-        var error = page.GetByTestId(UiTodoContract.ErrorMessage);
-        var result = await DriverResult.TryCatchAsync<TimeoutException>(
-            () => success.Or(error).First.WaitForAsync()
-        );
-
-        if (result.IsFailed)
-            return DriverResult.Fail("Timed out waiting for either success or error");
-
-        return await error.IsVisibleAsync()
-            ? DriverResult.Fail(await error.InnerTextAsync())
-            : DriverResult.Okay;
-    }
 }
